@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from PIL import Image, ImageDraw, ImageFont
 
 S = 2  # supersample, downscaled at the end for clean antialiasing
@@ -72,6 +74,6 @@ d.text((cx0 + PAD_X + f_arrow.getlength("\u2192") + 26 * S, y2), "allow",
        font=f_allow, fill=ALLOW)
 
 img = img.resize((W // S, H // S), Image.LANCZOS)
-out = r"C:\estebanaguilar\proyectos\keel-skills\assets\launch-0.6-oneliner.png"
+out = str(Path(__file__).with_name("launch-0.6-oneliner.png"))
 img.save(out, "PNG", optimize=True)
 print("wrote", out, img.size, "font", size // S)

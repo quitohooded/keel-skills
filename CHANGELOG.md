@@ -27,7 +27,7 @@ Hard `deny` is now reserved strictly for headless/CI environments (`KEEL_NONINTE
 
 ### Added — Upward policy resolution across parent directories and monorepos
 
-Subprojects, nested repos, and worktrees without their own `AGENT_POLICY.md` now walk up parent directories to discover the enclosing workspace's policy (and fallback to `~/.claude/AGENT_POLICY.md` if present). Previously, opening a session in a nested subfolder (e.g. `roadtobiz-web`) isolated it from the root policy, dropping standing allowances like `git commit`.
+Subprojects, nested repos, and worktrees without their own `AGENT_POLICY.md` now walk up parent directories to discover the enclosing workspace's policy (and fallback to `~/.claude/AGENT_POLICY.md` if present). Previously, opening a session in a nested subfolder (e.g. `my-app`) isolated it from the root policy, dropping standing allowances like `git commit`.
 
 Both `enforce-policy.cjs` and `inject-policy.cjs` now resolve policies upward, ensuring consistent guardrails and standing approvals across all folders, subfolders, and worktrees without duplicating policy files.
 
