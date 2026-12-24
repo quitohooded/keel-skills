@@ -142,6 +142,10 @@ export default function Page() {
           <strong>not</strong> a valid green light — the implementation must not
           guess the scope.
         </li>
+        <li>
+          A standing approval clears Keel&apos;s brake and nothing else. Claude
+          Code&apos;s own permissions still apply to what it covers.
+        </li>
       </ul>
       <Callout type="warn" title="Don't gut the defaults">
         A project may refine the specifics of a hot-zone category, but must{" "}

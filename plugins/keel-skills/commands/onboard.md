@@ -151,19 +151,23 @@ Do not end on "it's set up." Demonstrate it, with something safe:
 2. Run it and let the hook stop it. Show them the approval prompt, and say
    plainly: *that stop is the product.*
 3. Show them the audit line it wrote to `.keel/audit.jsonl`, and explain that
-   every decision — allowed and stopped alike — lands there.
+   every decision lands there: `ask` and `deny` for what it stopped, `none` for
+   what it left to Claude Code's own permissions.
 
 If the hook does *not* fire, that is a real finding, not something to gloss
 over. Check that the plugin's hooks are registered, that the policy is at the
 project root the session is actually running in, and that the pattern matches
-the command as typed. Say what you checked.
+the command as typed. Look at the permission mode too: under `bypassPermissions`
+the hook stands aside by design and the audit line says `bypassed`. Say what you
+checked.
 
 ## Step 6 — Tell them what changed, in five lines
 
 Close with what is now different, in plain language:
 
 - what the agent will now stop for, in their terms
-- what it will now do freely that it might otherwise have asked about
+- what Keel will not stop, and that Claude Code's own permission prompts still
+  apply to it: Keel adds a brake and never takes one away
 - which single file to edit to change any of that (`AGENT_POLICY.md`)
 - where the audit trail is
 - what the next level would add, and that there is no obligation to take it

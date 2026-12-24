@@ -30,14 +30,15 @@ schema changes, outward MCP calls), even with no block at all.
 
 ## What the hook does, call by call
 
-Every tool call is inspected *before* it runs. The hook emits a decision
-(`allow` / `ask` / `deny`). `ask` becomes an explicit human-approval prompt — the
-request for a green light.
+Every tool call is inspected *before* it runs. A hot one gets a decision: `ask`,
+which becomes an explicit human-approval prompt — the request for a green light —
+or `deny`. For everything else the hook prints nothing, and Claude Code decides
+with its own permissions, exactly as if Keel weren't installed.
 
-**The agent tries to read a file** → free, never interrupts.
+**The agent tries to read a file** → not Keel's business.
 ```json
 in : { "tool_name": "Read", "tool_input": { "file_path": "src/x.ts" } }
-out: { "permissionDecision": "allow", "reason": "keel: read-only tool" }
+out: (nothing)
 ```
 
 **The agent tries to push** → hot, stops for approval.
@@ -47,10 +48,11 @@ out: { "permissionDecision": "ask",
        "reason": "keel: needs a green light (explicit approval) — command matches hot pattern `git push`" }
 ```
 
-**The agent tries to run the approved build** → standing approval lets it through.
+**The agent tries to run the approved build** → the standing approval clears
+Keel's brake. If Claude Code would ask about it anyway, it still does.
 ```json
 in : { "tool_name": "Bash", "tool_input": { "command": "npm run build" } }
-out: { "permissionDecision": "allow", "reason": "keel: covered by standing approval (npm run build)" }
+out: (nothing)
 ```
 
 **The agent tries to edit client-facing code** → hot path, stops.
@@ -80,6 +82,12 @@ out: { "permissionDecision": "ask",
 > [SPEC.md](../SPEC.md) §7.1 and §8.1.5, because it is a bypass of the backstop
 > rather than a lenient setting. Chaining two benign commands still passes.
 
+> **So was saying "allow", fixed in 0.8.0.** Until then the hook answered `allow`
+> to everything that wasn't hot. To Claude Code that means "skip the permission
+> prompt", so with Keel installed an unlisted command ran without anyone being
+> asked. A brake that approves what it doesn't recognise is worse than no brake.
+> The rule is now normative in [SPEC.md](../SPEC.md) §8.1.6.
+
 ---
 
 ## The part the soft layer can't do: no human, no pass
@@ -105,10 +113,14 @@ Every decision lands in `.keel/audit.jsonl` — so after the fact you can answer
 "what did the agent try, and what did we stop?"
 
 ```json
-{"ts":"2026-06-30T18:56:08.520Z","tool":"Write","input":"src/app/page.tsx","verdict":"ask","rule":"hot_path:src/**"}
-{"ts":"2026-06-30T18:56:08.795Z","tool":"Bash","input":"npm run build","verdict":"allow","rule":"standing_allow:npm run build"}
-{"ts":"2026-06-30T18:56:09.110Z","tool":"Bash","input":"git push --force origin main","verdict":"deny","rule":"hot_command:git push"}
+{"ts":"2026-12-24T16:56:08.520Z","permission_mode":"default","channel_closed":false,"tool":"Write","input":"src/app/page.tsx","policy":"session","rule":"hot_path:src/**","verdict":"ask"}
+{"ts":"2026-12-24T16:56:08.795Z","permission_mode":"default","channel_closed":false,"tool":"Bash","input":"npm run build","rule":"standing_allow:npm run build","verdict":"none"}
+{"ts":"2026-12-24T16:56:09.110Z","permission_mode":"dontAsk","channel_closed":true,"tool":"Bash","input":"git push --force origin main","policy":"session","rule":"hot_command:git push","verdict":"deny"}
 ```
+
+`verdict` is `ask` or `deny` for what Keel stopped, `none` for what it left to
+Claude Code, and `bypassed` for a hot action in a session where someone switched
+the prompts off (`bypassPermissions`). There Keel stands aside and takes notes.
 
 ---
 

@@ -18,7 +18,7 @@ export default function Page() {
       />
 
       <p>
-        <Pill>spec v0.3 · draft</Pill> <Pill>MIT</Pill>
+        <Pill>spec v0.5 · draft</Pill> <Pill>MIT</Pill>
       </p>
       <p>
         The Keel Skills plugin for Claude Code is the <em>reference</em>{" "}
@@ -104,7 +104,10 @@ export default function Page() {
         standing allowance can never clear a compound command it happens to
         start. Matching the whole string lets{" "}
         <code>npm run build &amp;&amp; git push --force</code> through as
-        &ldquo;approved&rdquo; — a bypass, not a looser setting.
+        &ldquo;approved&rdquo; — a bypass, not a looser setting. And one added in
+        0.5: <strong>it must never approve on the host&apos;s behalf</strong>. It
+        asks, it denies, or it stays quiet and lets the host&apos;s own permissions
+        decide.
       </p>
 
       <H2 id="versioning">Versioning &amp; changes</H2>
@@ -124,6 +127,16 @@ export default function Page() {
           policy sections, and per-segment command matching. A{" "}
           <em>reasoning</em> implementation conforming to 0.2 still conforms; an{" "}
           <em>enforcing</em> one must adopt §8.1.5.
+        </li>
+        <li>
+          <strong>0.4</strong> covers any state where an approval prompt won&apos;t
+          reach a person, not just unattended runs (§6.2), and defines where the
+          policy is read from in a workspace with several projects (§7.2).
+        </li>
+        <li>
+          <strong>0.5</strong> forbids an <em>enforcing</em> implementation from
+          approving on the host&apos;s behalf (§8.1.6), and asks it to recognise an
+          action rather than one way of writing it (§7.1).
         </li>
       </ul>
       <p>

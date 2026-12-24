@@ -209,8 +209,16 @@ missing policy injection with the hook not running — it now says to check for
 the two-line nudge first, since the injection hook only ever reads the
 session root and a present nudge means it ran fine.
 
-**First thing a next session should do:** nothing in the brake. The enforcement
-layer has no open item from the 2026-08-15 verification run. Move to
+**Reopened and closed again — 2026-12-24, 0.8.0.** "No open item" was wrong. Since
+the day it shipped, the hook had answered `allow` to everything it did not
+recognise, and to Claude Code that means "skip your own prompt". Installing the
+brake removed the one that was already there. It turned up while checking the
+product page against the code, not from a user. Every run listed above missed it
+for the same reason: they tested what the hook answers, and nobody had tested what
+the host does with the answer. `tests/with-claude-code.mjs` does, and it is worth a
+run before any release that touches the hook. Details in `CHANGELOG.md`, 0.8.0.
+
+**First thing a next session should do:** nothing in the brake. Move to
 distribution (item 1 below) — it has been the binding constraint since
 2026-08-14 and nothing done since then has touched it.
 

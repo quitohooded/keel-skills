@@ -172,8 +172,10 @@ catches risky tool calls (`git push`, deploy, `rm -rf`, writes to risky paths,
 outward MCP calls) and forces a clear approval prompt *no matter what you decided*,
 flatly refusing them when no human is around to approve. The two work together: you
 still run this check on every action; the hook only catches the obvious cases you
-might miss. Do **not** treat the hook as permission — if it stays quiet, this check
-still rules. And it's a backstop, not a cage: it can't stop a truly determined
+might miss. Do **not** treat the hook as permission — it never gives any, and if it
+stays quiet this check still rules. That matters most when the person has switched
+the permission prompts off: there the hook only takes notes, and this check is the
+only brake left. And it's a backstop, not a cage: it can't stop a truly determined
 process.
 
 ## How to apply this in one line

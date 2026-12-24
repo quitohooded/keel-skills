@@ -1,10 +1,19 @@
 # Keel Agent Governance Specification
 
-- **Spec version:** 0.4 (draft)
+- **Spec version:** 0.5 (draft)
 - **Status:** open, runtime-neutral
 - **License of this document:** MIT (same as the project); you may implement it freely.
 - **Maintainer:** Esteban Aguilar — github.com/quitohooded
 
+> **What 0.5 adds.** An enforcing implementation never approves (§8.1.6). It may
+> ask, it may deny, and about everything else it says nothing. On a host where an
+> explicit "allow" means "skip your own permission prompt", answering "allow" to
+> whatever is not on the list removes the guardrail that was already there. The
+> reference implementation did exactly that from the day the hook shipped until
+> 0.8.0. Two rules move with it: a command is recognised by what it does and not
+> by one way of writing it (§7.1), and §6.2 now separates a mode that refuses
+> what was not approved from one a person switched on so that nothing would stop.
+>
 > **What 0.4 adds, part two.** Where the policy is read from (§7.2). A session
 > opened above the project — a workspace, a monorepo — never read the
 > subproject's own policy, and could not have matched its globs if it had. The
@@ -223,6 +232,17 @@ A blocked action SHOULD say how to become unblocked — a standing approval that
 would cover it, or the setting that would reopen the channel. A block with no
 route out teaches the operator to remove the guardrail.
 
+**Two modes that sound alike and are not.** A host may offer a mode that *refuses*
+whatever was not approved beforehand (in Claude Code, `dontAsk`). That is a closed
+channel like any other: a hot action is denied. It may also offer a mode a person
+switches on so that nothing stops them (`bypassPermissions`). There, and only
+there, an implementation MAY stand aside instead of denying: refusing wedges the
+session its owner chose to run, and what they do next is uninstall the guardrail.
+An implementation that stands aside MUST record each hot action as *not braked*
+and MUST say so in its documentation. Requirement 1 still holds, because standing
+aside is allowed and reporting a brake that did not engage is not. None of this
+reaches an unattended run (§6.1), where a hot action is denied in every mode.
+
 ---
 
 ## 7. The `AGENT_POLICY.md` format
@@ -279,7 +299,9 @@ standing_allow_mcp:
 
 - `hot_paths` / `hot_commands` / `hot_mcp` — glob paths, command substrings, and
   tool-name substrings that are hot.
-- `standing_allow_*` — scoped exceptions, the machine-readable form of §7.6.
+- `standing_allow_*` — scoped exceptions, the machine-readable form of §7.6. They
+  clear the implementation's own brake and nothing else: the host's permissions
+  still apply to what they cover (§8.1.6).
 - The block **refines** the §4 defaults; it MUST NOT be read as removing a default
   category. Anything not in the block still falls under the four-step check (§3).
 - The block is **optional**. Its absence means the enforcing layer runs on §4
@@ -300,6 +322,13 @@ standing_allow_mcp:
 - Matching is case-insensitive and on **substrings**, so it over-catches by
   design. `standing_allow_*` is the mechanism for narrowing it, and narrowing
   is a recorded choice rather than a silent one.
+- A substring catches **one spelling, not the action**. Where a default names an
+  action that can be written many ways — a recursive delete, a git subcommand —
+  an implementation SHOULD recognise the action: flags together or apart, short
+  or long, in any order; behind `sudo`, `env`, `xargs` or `bash -c`; by its full
+  path; and on **every shell the host can run**, not only the first one it had.
+  *(The reference implementation matched the text `rm -rf` and one tool, so
+  `rm -fr` and the same push from PowerShell went through.)*
 
 ### 7.2 Where the policy is read from
 
@@ -383,8 +412,9 @@ agent applies the check itself. An implementation MAY additionally **enforce** t
 policy with deterministic code that intercepts actions before they run and blocks
 risky ones that lack a green light. An enforcing implementation:
 
-1. Intercepts actions (§1) **before they run** and maps them to allow / ask / deny,
-   where *ask* is the request for a green light (an explicit human-approval prompt).
+1. Intercepts actions (§1) **before they run** and answers a hot one with *ask* or
+   *deny*, where *ask* is the request for a green light (an explicit human-approval
+   prompt).
 2. Treats the §4 defaults as hot even with no machine-readable block (§7.1) present.
 3. In a non-interactive context (no human able to give a green light), **denies** any
    action it would otherwise have asked about — the mechanical face of §6.1.
@@ -393,12 +423,20 @@ risky ones that lack a green light. An enforcing implementation:
    isolation (scoped credentials, sandboxing) is complementary, not replaced.
 5. **Matches shell commands per segment** (§7.1). A standing allowance MUST NOT
    clear a compound command on the strength of one matching segment. *(New in
-   0.3, and the one change an existing enforcing implementation has to make: a
-   whole-string match is a bypass, not a looser policy.)*
+   0.3: a whole-string match is a bypass, not a looser policy.)*
+6. **Never approves on the host's behalf.** Where the host reads an explicit
+   *allow* as "skip your own permission prompt", an enforcing implementation MUST
+   NOT return it: not for an action it has no rule about, and not for one a
+   standing approval covers. It says "no objection" the way the host defines it,
+   which is usually by saying nothing. A guardrail that approves what it does not
+   recognise removes the one that was already there. And a policy file travels
+   with its repository: if it could approve, any cloned project could hand itself
+   permissions. *(New in 0.5, and the one change an existing enforcing
+   implementation has to make.)*
 
 It SHOULD additionally **fail open on malformed input** — a backstop that wedges
 the workflow when its own contract is violated gets removed, and then there is
-no backstop at all.
+no backstop at all. Open means out of the way, not approving: item 6 applies.
 
 **Known limits of pattern-based enforcement.** State them in your docs rather
 than letting users infer more assurance than exists:
@@ -408,15 +446,20 @@ than letting users infer more assurance than exists:
   as a *command*, not against `hot_paths`.
 - Substring matching cannot see intent: it over-catches, and narrowing it is a
   policy decision, not an implementation detail.
+- Recognising an action (§7.1) covers the spellings an implementation knows. A
+  script that deletes, `find -delete` or `git clean` are other actions, and are
+  not braked unless the policy lists them.
 - **Whether an "ask" will actually reach a human is only as good as what the
   host reports** (§6.2). An implementation can cover the modes it can name and
-  no others. In the reference implementation that means: fully covered where the
-  host reports a bypass-style mode or a headless environment; **not** covered
-  where a mode auto-approves only *part* of the surface — an edits-accepting
-  mode leaves `hot_paths` unenforced while `hot_commands` still prompts, so the
-  brake is half-engaged and says nothing about it. State which modes you cover.
-  This limit was itself undisclosed until 2026-08-16, and its absence is what
-  let the reference implementation run inert under a bypass mode.
+  no others. In the reference implementation that means: a headless environment
+  and `dontAsk` deny; `bypassPermissions` stands aside and logs `bypassed`
+  (§6.2), so with the prompts off the reasoning layer is the only brake there is;
+  **not** covered where a mode auto-approves only *part* of the surface — an
+  edits-accepting mode may leave `hot_paths` unenforced while `hot_commands`
+  still prompts, so the brake is half-engaged and says nothing about it. State
+  which modes you cover. This limit was itself undisclosed until 2026-08-16, and
+  its absence is what let the reference implementation run inert under a bypass
+  mode.
 
 The reference enforcing implementation is the Keel Skills `PreToolUse` hook
 (`enforce-policy.cjs`).
@@ -446,6 +489,12 @@ conforming implementation; a MAJOR bump may change required behavior.
   *reasoning* implementation conforming to 0.3 still conforms to 0.4's §6.2;
   an *enforcing* one should adopt the mode-aware channel check and, where
   feasible, cwd-based resolution for commands/MCP calls.
+- **0.5 (draft)** forbids an enforcing implementation from approving on the host's
+  behalf (§8.1.6), asks it to recognise an action rather than one spelling of it
+  (§7.1), and separates the two kinds of mode where no prompt appears (§6.2). A
+  *reasoning* implementation conforming to 0.4 still conforms; an *enforcing* one
+  must adopt §8.1.6, since an explicit *allow* switches off the host's own
+  permission prompt.
 
 Implementations SHOULD declare which spec version they target.
 

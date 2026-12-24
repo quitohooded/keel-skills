@@ -2,6 +2,81 @@
 
 All notable changes to the Keel Skills plugin are documented here.
 
+## [0.8.0] — 2026-12-24
+
+**Keel no longer answers for you. If you use it with permission prompts on,
+update:** until now, installing it switched off Claude Code's own prompt for
+everything Keel didn't recognise.
+
+### Fixed — the hook approved whatever it had no rule about
+
+For a call that wasn't hot, the hook returned `permissionDecision: "allow"`. The
+comment next to it said *"defer to the normal permission system"*. To Claude Code
+an explicit `allow` means the opposite: skip the permission prompt. It had been
+there since the hook shipped in 0.4.0.
+
+Measured against Claude Code 2.1.355, running `mkdir x` with no rule for it
+anywhere:
+
+```
+mode       without Keel   with 0.7.2   with 0.8.0
+default    asks           runs         asks
+dontAsk    refuses        runs         refuses
+```
+
+The hook now speaks only when it has something to stop: `ask` or `deny`. For
+everything else it prints nothing, and Claude Code's own permissions decide, as
+they would if Keel weren't installed.
+
+**What you will notice:** Claude Code asks about commands it had stopped asking
+about. That is the prompt you had before installing Keel. To stop being asked about
+one, allow it in Claude Code's permissions (`/permissions`). A `standing_allow_*`
+entry clears Keel's brake and nothing else, on purpose: a policy travels with its
+repository, and a file that could approve would let any cloned project hand itself
+permissions.
+
+### Fixed — `dontAsk` was read as another name for bypass
+
+0.7.2 let hot actions through in `dontAsk`. It is the opposite of a bypass: it
+refuses whatever was not approved beforehand. A hot action there is now denied.
+
+**Nothing changes under `bypassPermissions`.** Keel still stands aside when someone
+switched the prompts off on purpose. The log now says so: `bypassed`, not `allow`.
+
+### Fixed — one spelling of a delete, and one shell
+
+The hook matched the text `rm -rf` at the start of a command, in Bash. So `rm -fr`,
+`rm -r -f`, `rm legacy/ -rf`, `sudo rm -rf` and `bash -c 'rm -rf …'` all went
+through, and so did everything run from the PowerShell tool, `git push` included.
+
+It now recognises the action instead of the text: a recursive delete with its flags
+in any order, short or long, behind `sudo`, `env`, `xargs`, `find -exec` or
+`bash -c`; `Remove-Item -Recurse` and `rd /s`; and git by its full path or as
+`git.exe`. In Bash, PowerShell and Monitor alike. `rm -r` counts without the `-f`,
+because with no terminal to ask on, the `-f` changes nothing.
+
+Still not covered, and in the spec's known limits: other ways to delete, such as a
+script, `find -delete` or `git clean`. List them in `hot_commands` if you want them
+stopped.
+
+### Tests
+
+- The bank goes from 56 to 155 cases. Run against 0.7.2, 116 of them fail: 58 are
+  hot actions it let through, and 58 are approvals that were not Keel's to give.
+- `tests/with-claude-code.mjs` is new, and it is the one that would have caught
+  this. The bank checks what the hook prints, and it had `allow` written down as the
+  right answer. This one runs the real Claude Code, with a local stand-in for the
+  model, and looks at whether the command ran.
+
+### Changed — spec 0.5 (draft)
+
+- **§8.1.6** — an enforcing implementation MUST NOT approve on the host's behalf.
+- **§7.1** — recognise the action, not one way of writing it, on every shell the
+  host can run.
+- **§6.2** — separates a mode that refuses what was not approved from one a person
+  switched on so that nothing would stop.
+- The audit log's `verdict` is `ask`, `deny`, `bypassed` or `none`. `allow` is gone.
+
 ## [0.7.2] — 2026-10-01
 
 **True bypass in attended sessions with "Omitir permisos" (`bypassPermissions` / `dontAsk`).**

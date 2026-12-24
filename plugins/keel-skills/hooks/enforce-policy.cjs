@@ -3,8 +3,21 @@
  * ----------------------------------------------------------------------------
  * The "hard" counterpart to inject-policy.cjs. Where inject-policy.cjs only
  * injects an AGENT_POLICY.md into context (soft), this hook inspects each tool
- * call BEFORE it runs and returns allow / ask / deny. `ask` is the request for a
- * green light: it forces an explicit human approval prompt.
+ * call BEFORE it runs. A hot one gets `ask` — the request for a green light, an
+ * explicit human approval prompt — or `deny` where no prompt can reach anyone.
+ * Everything else gets silence.
+ *
+ * KEEL NEVER APPROVES (SPEC §8.1.6). To Claude Code, `permissionDecision:
+ * "allow"` does not mean "no objection". It means "skip the permission prompt".
+ * Through 0.7.2 this hook returned it for everything it had no rule about, so
+ * installing a brake switched off the one that was already there: in the default
+ * mode every unlisted command ran unasked, and in `dontAsk`, the mode that
+ * refuses whatever was not approved beforehand, so did everything. Exiting with
+ * no output is what leaves the host's own permission flow in charge.
+ *
+ * That holds for standing approvals too. They clear Keel's brake and nothing
+ * else: a policy travels with its repository, and a file that could approve
+ * would let any cloned project hand itself permissions.
  *
  * TWO LAYERS, DEFENSE IN DEPTH. This hook does NOT re-implement the interpretive
  * four-step check (SPEC §3) — that stays the model's job via the
@@ -19,18 +32,20 @@
  *
  * COMPOUND COMMANDS. A shell command is classified per *segment*, split on the
  * operators that chain commands (`&&`, `||`, `;`, `|`, `&`, newline, `$(…)`,
- * backticks). This is load-bearing, not cosmetic: matching a standing allowance
- * against the whole string let `npm run build && git push --force` through as
- * "covered by standing approval". A standing allowance now clears only the
- * segment it matches, and one hot segment makes the whole call hot. Corollary:
- * a pattern must not itself contain a shell operator — it would never match.
+ * `<(…)`, backticks). This is load-bearing, not cosmetic: matching a standing
+ * allowance against the whole string let `npm run build && git push --force`
+ * through as "covered by standing approval". A standing allowance now clears
+ * only the segment it matches, and one hot segment makes the whole call hot.
+ * Corollary: a pattern must not itself contain a shell operator — it would
+ * never match.
  *
  * DECISION CONTRACT (Claude Code PreToolUse):
- *   stdin  = JSON { tool_name, tool_input, cwd, ... }
- *   stdout = JSON { hookSpecificOutput: {
+ *   stdin  = JSON { tool_name, tool_input, cwd, permission_mode, ... }
+ *   stdout = for a hot action, JSON { hookSpecificOutput: {
  *              hookEventName: "PreToolUse",
- *              permissionDecision: "allow" | "ask" | "deny",
+ *              permissionDecision: "ask" | "deny",
  *              permissionDecisionReason: string } }
+ *            for anything else, nothing.
  *
  * POLICY BLOCK. Reads an optional fenced ```keel-policy block from the project's
  * AGENT_POLICY.md (the prose stays for the model; this block is for the hook).
@@ -47,8 +62,8 @@
  * the previous call's cwd), and an MCP call's cwd is a proxy, not a real
  * target — most MCP tools have no filesystem locality of their own.
  *
- * Headless (KEEL_NONINTERACTIVE=1 or CI): `ask` cannot be answered, so a hot
- * action degrades to `deny`.
+ * Headless (KEEL_NONINTERACTIVE=1 or CI) and `dontAsk`: `ask` cannot be answered,
+ * so a hot action degrades to `deny`.
  */
 
 "use strict";
@@ -62,8 +77,7 @@ const DEFAULT_HOT_COMMANDS = [
   "git push",
   "git commit",          // spec lists commit as outward; gate it, see note below
   "git reset --hard",
-  "rm -rf",
-  "rm -fr",
+  "rm -rf",              // however it is written, on any shell: see deletesTree
   "drop table",
   "drop database",
   "truncate",
@@ -91,78 +105,131 @@ const FILE_WRITE_TOOLS = new Set([
   "Write", "Edit", "MultiEdit", "NotebookEdit",
 ]);
 
+// Every tool that runs a command line. Until 0.8.0 only `Bash` was read, so on
+// Windows the same `git push` went through the PowerShell tool unseen.
+const COMMAND_TOOLS = new Set(["Bash", "PowerShell", "Monitor"]);
+
 const INSPECTION_COMMANDS = /^(\S+[/\\])?(grep|rg|findstr|echo|cat|head|tail|less|more|type|select-string|get-content|gc)\b/i;
 
 function isInspection(seg) {
   return INSPECTION_COMMANDS.test(seg);
 }
 
-function getGitSubcommand(cmd) {
-  const m = cmd.match(/^(\S+[/\\])?git\s+(.*)$/i);
-  if (!m) return null;
-  const tokens = m[2].trim().split(/\s+/);
-  for (let i = 0; i < tokens.length; i++) {
-    if (tokens[i] === "-C" || tokens[i] === "-c") { i++; continue; }
-    if (!tokens[i].startsWith("-")) return tokens[i].toLowerCase();
+// --- Reading a command -------------------------------------------------------
+
+// Words that only carry the command after them. Judging `sudo rm -rf x`,
+// `xargs rm -rf` or `bash -c 'rm -rf x'` by its first word sees the carrier and
+// misses the cargo, so behind one of these every watched program counts.
+const CARRIERS = new Set([
+  "sudo", "doas", "env", "nohup", "nice", "ionice", "time", "timeout", "command",
+  "exec", "builtin", "setsid", "stdbuf", "xargs", "find",
+  "bash", "sh", "zsh", "dash", "ksh", "fish",
+  "pwsh", "powershell", "cmd", "start", "start-process", "iex", "invoke-expression",
+  "foreach-object", "foreach", "%", "invoke-command", "icm",
+]);
+const REMOVERS = new Set(["rm", "ri", "remove-item", "rmdir", "rd", "del", "erase"]);
+
+// The programs one segment runs, each as [name, ...arguments]. A name loses its
+// directory and its `.exe`: `/bin/rm` reads as `rm`, `C:\Git\bin\git.exe` as `git`.
+function programsIn(seg) {
+  // What can stand before the program: `(`, `{`, `!`, a keyword, `CI=1`, `$out =`.
+  let rest = seg;
+  for (let before; before !== rest; ) {
+    before = rest;
+    rest = rest
+      .replace(/^[({!\s]+/, "")
+      .replace(/^(if|then|elif|else|while|until|do|try|catch|finally)(\s+|(?=\{))/, "")
+      .replace(/^[a-z_]\w*=(?:"[^"]*"|'[^']*'|\S*)(\s+|$)/, "")
+      .replace(/^\$[\w:]+\s*=\s*/, "");
+  }
+  const words = rest
+    .replace(/^(["'])(.*?)\1/, (_, quote, text) => text.replace(/\s/g, "_")) // "C:\Program Files\…"
+    .split(/\s+/)
+    .map((w) => w.replace(/^["'\\]+|["']+$/g, ""))
+    .filter(Boolean);
+  if (!words.length) return [];
+
+  const nameOf = (w) => w.split(/[/\\]/).pop().replace(/\.(exe|cmd|bat)$/, "");
+  const programs = [[nameOf(words[0]), ...words.slice(1)]];
+  if (CARRIERS.has(programs[0][0])) {
+    for (let i = 1; i < words.length; i++) {
+      const name = nameOf(words[i]);
+      if (name === "git" || REMOVERS.has(name)) programs.push([name, ...words.slice(i + 1)]);
+    }
+  }
+  return programs;
+}
+
+const GIT_OPTIONS_WITH_A_VALUE = new Set([
+  "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", "--attr-source",
+]); // `-C` arrives lowercased, so `-c` stands for both
+
+function gitSubcommand(args) {
+  for (let i = 0; i < args.length; i++) {
+    if (GIT_OPTIONS_WITH_A_VALUE.has(args[i])) { i++; continue; }
+    if (!args[i].startsWith("-")) return args[i];
   }
   return null;
 }
 
-function commandMatches(seg, pattern) {
+// Does this delete a folder and everything in it? Matching the text `rm -rf` caught
+// one spelling and let `rm -fr`, `rm -r -f` and `rm --recursive --force` through.
+// What makes it a tree is the recursion, so that is what is looked for: without a
+// terminal to ask on, `rm -r` prompts for nothing and `-f` changes nothing.
+function deletesTree([name, ...args], powershell) {
+  if (!REMOVERS.has(name)) return false;
+  const end = args.indexOf("--"); // what follows is a file name, even `-r`
+  const flags = (end < 0 ? args : args.slice(0, end))
+    .filter((a) => /^[-/]/.test(a))
+    .map((a) => a.replace(/:.*$/, "")); // -Recurse:$true
+  // Both shells take any unambiguous beginning of a long option.
+  const has = (option, shortest) => flags.some((f) => f.length >= shortest && option.startsWith(f));
+
+  if (powershell || name === "ri" || name === "remove-item") {
+    if (has("-recurse", 2)) return true;
+  }
+  if (name === "rm") return has("--recursive", 3) || flags.some((f) => /^-[dfiprvwx]*r[dfiprvwx]*$/.test(f));
+  return flags.some((f) => /^\/{1,2}s(\/|$)/.test(f)); // rd /s, and //s from Git Bash
+}
+
+function commandMatches(seg, pattern, powershell) {
   const p = pattern.toLowerCase().trim();
   const s = seg.toLowerCase().trim();
 
-  // If pattern is a git command like "git commit", "git push", etc.
-  if (p.startsWith("git ")) {
-    const gitSub = getGitSubcommand(s);
-    if (!gitSub) return false;
-    const parts = p.split(/\s+/);
-    if (gitSub !== parts[1]) return false;
-    if (parts.length > 2) {
-      for (const token of parts.slice(2)) {
-        if (!s.includes(token)) return false;
-      }
-    }
-    return true;
+  if (p === "rm -rf" || p === "rm -fr") {
+    const programs = programsIn(s);
+    const inPowerShell = powershell || (programs.length > 0 && /^(pwsh|powershell)$/.test(programs[0][0]));
+    return programs.some((program) => deletesTree(program, inPowerShell));
   }
 
-  // If pattern is rm -rf / rm -fr
-  if (p === "rm -rf" || p === "rm -fr") {
-    return /^(\S+[/\\])?rm\b\s+-[a-z]*r[a-z]*f\b/i.test(s);
+  if (p.startsWith("git ")) {
+    const [, sub, ...rest] = p.split(/\s+/);
+    return programsIn(s).some(([name, ...args]) =>
+      name === "git" && gitSubcommand(args) === sub && rest.every((word) => args.join(" ").includes(word)));
   }
 
   return s.includes(p);
 }
 
-// `ask` is a brake only if somebody can answer it. Two different ways the
-// approval channel is closed, and conflating them is what let this hook be
-// inert for a year:
+// `ask` is a brake only if somebody can answer it, so what a hot action gets
+// depends on whether a request for approval can reach someone. Conflating these
+// cases is what has broken this hook before:
 //
-//   1. Nobody is there at all — CI, a scheduled run. Env vars are the signal.
-//   2. Somebody IS there, but turned the prompts off (`permission_mode`).
-//      This is NOT "no human present"; it is a human who chose not to be
-//      interrupted. The green light still cannot be given, because the channel
-//      that would carry it is closed.
-//
-// Either way a hot action must not proceed on an approval that cannot arrive
-// (SPEC §6.1).
-//
-// `ask` is a brake only if somebody can answer it.
-// When permission_mode is `bypassPermissions` or `dontAsk`, the user has
-// explicitly chosen bypass mode ("Omitir permisos"). Returning `ask` causes
-// Claude Code to prompt the user interactively in the terminal CLI, defeating
-// bypass mode. Returning `deny` would mechanically block unattended workflows.
-// Therefore, to honor the user's bypass setting while preserving prompt-level
-// cognitive governance (WORKING_PROTOCOL.md / N3 checks in conversation),
-// the hook verdict for hot actions under bypass mode is `allow`.
-// A hard `deny` is reserved for true headless/CI environments where no human
-// is present to govern (HEADLESS_ENV).
-// Standard interactive modes (`default`, `auto`, `acceptEdits`) return `ask`.
+//   ask       It can: `default`, `acceptEdits`, `plan`, `auto`, and any mode this
+//             version does not know.
+//   deny      It cannot. Either nobody is there (CI, a scheduled run), or the mode
+//             is `dontAsk` — which, despite the name, does not wave things
+//             through: it refuses whatever was not approved beforehand. 0.7.2 read
+//             it as a second name for bypass and opened what it had closed.
+//   bypassed  Somebody is there and switched the prompts off on purpose
+//             (`bypassPermissions`). Asking would defeat that choice and refusing
+//             would wedge the session, so Keel records the action and stays out of
+//             the way. In that mode the reasoning layer is the brake that is left.
 const HEADLESS_ENV =
   truthy(process.env.KEEL_NONINTERACTIVE) || truthy(process.env.CI);
 
-let CHANNEL_CLOSED = HEADLESS_ENV;
-let HOT_VERDICT = CHANNEL_CLOSED ? "deny" : "ask";
+let CLOSED_BY = HEADLESS_ENV ? "a headless run" : "";
+let HOT_VERDICT = CLOSED_BY ? "deny" : "ask";
 let RAW_MODE = "";
 
 main();
@@ -173,8 +240,9 @@ function main() {
     input = JSON.parse(readStdin());
   } catch {
     // Malformed hook input is the harness's contract, not the user's action.
-    // Fail open so the workflow never wedges; this is a backstop layer.
-    return decide("allow", "keel: unreadable hook input, deferring");
+    // Fail open so the workflow never wedges; this is a backstop layer. Open means
+    // out of the way, not approving: the host still applies its own permissions.
+    return stayOut();
   }
 
   const toolName = input.tool_name || "";
@@ -183,17 +251,14 @@ function main() {
     process.env.CLAUDE_PROJECT_DIR || input.cwd || process.cwd();
 
   // Is there a channel an approval could come back through?
-  // Only true headless/CI environments close the channel completely.
   RAW_MODE = String(input.permission_mode || "");
   const mode = RAW_MODE.toLowerCase();
-  const isBypass = mode === "bypasspermissions" || mode === "dontask";
-  CHANNEL_CLOSED = HEADLESS_ENV;
-  HOT_VERDICT = HEADLESS_ENV ? "deny" : (isBypass ? "allow" : "ask");
+  if (!CLOSED_BY && mode === "dontask") CLOSED_BY = "`dontAsk` mode";
+  HOT_VERDICT = CLOSED_BY ? "deny" : (mode === "bypasspermissions" ? "bypassed" : "ask");
 
-  // Rule 1 — read-only tools are always free.
-  if (READONLY_TOOLS.has(toolName)) {
-    return decide("allow", "keel: read-only tool");
-  }
+  // Rule 1 — a read-only tool is never hot. Whether it may read *this* file or
+  // fetch *that* address is the host's question, and it stays the host's.
+  if (READONLY_TOOLS.has(toolName)) return stayOut();
 
   const policy = loadPolicy(projectDir);
   // Live session cwd — tracks `cd` (Claude Code fires CwdChanged when it
@@ -204,8 +269,8 @@ function main() {
   const cwd = input.cwd || projectDir;
 
   try {
-    if (toolName === "Bash") {
-      return classifyCommand(String(toolInput.command || ""), policy, projectDir, cwd);
+    if (COMMAND_TOOLS.has(toolName)) {
+      return classifyCommand(String(toolInput.command || ""), policy, projectDir, cwd, toolName);
     }
     if (FILE_WRITE_TOOLS.has(toolName)) {
       return classifyPath(String(toolInput.file_path || toolInput.notebook_path || ""), policy, projectDir, toolName);
@@ -215,17 +280,34 @@ function main() {
     }
   } catch (e) {
     // Any internal error: fail open, but record it loudly.
-    audit(projectDir, { tool: toolName, verdict: "allow", rule: "error:" + e.message });
-    return decide("allow", "keel: internal error, deferring");
+    return stayOut(projectDir, { tool: toolName, rule: "error:" + e.message });
   }
 
-  // Rule 4 — otherwise defer to the model + normal permission system.
-  return decide("allow", "keel: not a concrete hot pattern");
+  // Rule 4 — otherwise defer to the model + the host's own permission system.
+  return stayOut();
+}
+
+// --- The two answers ---------------------------------------------------------
+
+// Hot. Record it, and then ask, refuse, or — with the prompts switched off by
+// choice — leave it to the host.
+function brake(dir, record, why) {
+  audit(dir, { ...record, verdict: HOT_VERDICT });
+  if (HOT_VERDICT === "bypassed") return stayOut();
+  return decide(HOT_VERDICT, reasonHot(why));
+}
+
+// Not hot, or cleared by a standing approval. There is no third answer: an
+// explicit "allow" would skip the host's prompt, and that is not Keel's to skip.
+function stayOut(dir, record) {
+  if (record) audit(dir, { ...record, verdict: "none" });
+  process.exit(0);
 }
 
 // --- Classifiers -------------------------------------------------------------
 
-function classifyCommand(command, policy, projectDir, cwd) {
+function classifyCommand(command, policy, projectDir, cwd, toolName) {
+  const powershell = toolName === "PowerShell";
   // A command carries no file target, but the live cwd is itself a directory —
   // resolve the governing policy from it exactly as classifyPath resolves one
   // from a file's parent (SPEC §7.2).
@@ -236,46 +318,41 @@ function classifyCommand(command, policy, projectDir, cwd) {
   // Each chained command is judged on its own. Within a segment a standing
   // approval still wins over a hot pattern — that is the documented pressure
   // valve (e.g. allowing `git commit`) — but it cannot vouch for its neighbours.
-  for (const seg of segments(command)) {
+  for (const seg of segments(command, powershell)) {
     if (isInspection(seg)) continue;
     for (const layer of layers) {
       const tag = layer.scope === "session" ? "" : " [" + layer.scope + "]";
 
-      const allow = layer.policy.standing_allow_commands.find((a) => commandMatches(seg, a));
-      if (allow) { if (!covered) covered = { allow, tag }; break; }
+      const allow = layer.policy.standing_allow_commands.find((a) => commandMatches(seg, a, powershell));
+      if (allow) { covered = covered || allow; break; }
 
       const hot = [...DEFAULT_HOT_COMMANDS, ...layer.policy.hot_commands];
-      const pat = hot.find((p) => commandMatches(seg, p));
+      const pat = hot.find((p) => commandMatches(seg, p, powershell));
       if (pat) {
-        audit(auditDir, { tool: "Bash", input: digest(command), policy: layer.scope, verdict: HOT_VERDICT, rule: "hot_command:" + pat });
-        return decide(HOT_VERDICT, reasonHot("command matches hot pattern `" + pat + "`" + tag));
+        return brake(auditDir, { tool: toolName, input: digest(command), policy: layer.scope, rule: "hot_command:" + pat },
+          "command matches hot pattern `" + pat + "`" + tag);
       }
     }
   }
 
-  if (covered) {
-    audit(auditDir, { tool: "Bash", input: digest(command), verdict: "allow", rule: "standing_allow:" + covered.allow });
-    return decide("allow", "keel: covered by standing approval (" + covered.allow + ")" + covered.tag);
-  }
-
-  audit(auditDir, { tool: "Bash", input: digest(command), verdict: "allow", rule: "no_match" });
-  return decide("allow", "keel: command not in hot set");
+  return stayOut(auditDir, { tool: toolName, input: digest(command), rule: covered ? "standing_allow:" + covered : "no_match" });
 }
 
 // Split a shell command into the individual commands it chains, normalized for
 // matching. Quoting is deliberately ignored: a split inside a quoted string can
 // only ever produce a *stricter* verdict, never a laxer one, which is the right
 // way for a backstop to be wrong.
-function segments(command) {
+function segments(command, powershell) {
   return command
     .toLowerCase()
-    .split(/&&|\|\||[;&|\n\r]|\$\(|`|\)/)
+    .replace(powershell ? /`\r?\n/g : /\\\r?\n/g, " ") // a continued line is one command
+    .split(/&&|\|\||[;&|\n\r]|[$<>]\(|`|\)/)
     .map((s) => s.replace(/\s+/g, " ").trim())
     .filter(Boolean);
 }
 
 function classifyPath(filePath, policy, projectDir, toolName) {
-  if (!filePath) return decide("allow", "keel: no file path");
+  if (!filePath) return stayOut();
 
   // A session is often opened above the project being edited — a workspace of
   // several repos, a monorepo. Resolving the policy from the session directory
@@ -306,21 +383,19 @@ function classifyPath(filePath, policy, projectDir, toolName) {
 
     for (const allow of layer.policy.standing_allow_paths) {
       if (globMatch(allow, rel)) {
-        audit(auditDir, { tool: toolName, input: rel, policy: layer.scope, verdict: "allow", rule: "standing_allow_path:" + allow });
-        return decide("allow", "keel: path covered by standing approval (" + allow + ")" + tag);
+        return stayOut(auditDir, { tool: toolName, input: rel, policy: layer.scope, rule: "standing_allow_path:" + allow });
       }
     }
 
     for (const pat of layer.policy.hot_paths) {
       if (globMatch(pat, rel)) {
-        audit(auditDir, { tool: toolName, input: rel, policy: layer.scope, verdict: HOT_VERDICT, rule: "hot_path:" + pat });
-        return decide(HOT_VERDICT, reasonHot("writes to hot path `" + rel + "` (matches `" + pat + "`)" + tag));
+        return brake(auditDir, { tool: toolName, input: rel, policy: layer.scope, rule: "hot_path:" + pat },
+          "writes to hot path `" + rel + "` (matches `" + pat + "`)" + tag);
       }
     }
   }
 
-  audit(auditDir, { tool: toolName, input: toRel(abs, projectDir), verdict: "allow", rule: "no_match" });
-  return decide("allow", "keel: path not in hot set");
+  return stayOut(auditDir, { tool: toolName, input: toRel(abs, projectDir), rule: "no_match" });
 }
 
 // Nearest directory at or above `startDir` that carries an AGENT_POLICY.md,
@@ -426,21 +501,19 @@ function classifyMcp(toolName, policy, projectDir, cwd) {
     // says "this specific tool is fine here" without losing the category.
     for (const allow of layer.policy.standing_allow_mcp) {
       if (lower.includes(allow.toLowerCase())) {
-        audit(auditDir, { tool: toolName, policy: layer.scope, verdict: "allow", rule: "standing_allow_mcp:" + allow });
-        return decide("allow", "keel: covered by standing approval (" + allow + ")");
+        return stayOut(auditDir, { tool: toolName, policy: layer.scope, rule: "standing_allow_mcp:" + allow });
       }
     }
 
     const hot = [...DEFAULT_HOT_MCP, ...layer.policy.hot_mcp];
     for (const sub of hot) {
       if (lower.includes(sub.toLowerCase())) {
-        audit(auditDir, { tool: toolName, policy: layer.scope, verdict: HOT_VERDICT, rule: "hot_mcp:" + sub });
-        return decide(HOT_VERDICT, reasonHot("MCP tool `" + toolName + "` is outward/irreversible"));
+        return brake(auditDir, { tool: toolName, policy: layer.scope, rule: "hot_mcp:" + sub },
+          "MCP tool `" + toolName + "` is outward/irreversible");
       }
     }
   }
-  audit(auditDir, { tool: toolName, verdict: "allow", rule: "no_match" });
-  return decide("allow", "keel: MCP tool not in hot set");
+  return stayOut(auditDir, { tool: toolName, rule: "no_match" });
 }
 
 // --- Policy loading ----------------------------------------------------------
@@ -496,16 +569,11 @@ function decide(permissionDecision, permissionDecisionReason) {
 // with no move except turning the hook off — which is the worst outcome
 // available to a guardrail.
 function reasonHot(why) {
-  if (HOT_VERDICT === "allow") {
-    return "keel: allowed under bypass permissions — " + why;
-  }
-  if (!CHANNEL_CLOSED) {
-    return "keel: needs a green light (explicit approval) — " + why;
-  }
+  if (!CLOSED_BY) return "keel: needs a green light (explicit approval) — " + why;
   return (
     "keel: BLOCKED — " + why +
-    ". No approval prompt can reach a human here (headless run), so the green light cannot be given. To proceed: declare " +
-    "it under standing_allow_* in AGENT_POLICY.md, or re-run with permission prompts enabled."
+    ". No approval prompt can reach a human here (" + CLOSED_BY + "), so the green light cannot be given. To proceed: declare " +
+    "it under standing_allow_* in AGENT_POLICY.md and allow it in Claude Code's own permissions, or re-run with permission prompts enabled."
   );
 }
 
@@ -517,7 +585,10 @@ function reasonHot(why) {
 // `permission_mode` and whether it read as a closed channel are attached to
 // EVERY line, not just hot ones: the question "did the mode itself change
 // between two identical-looking calls" can only be answered by comparing
-// consecutive lines, including the allowed ones either side of a denied one.
+// consecutive lines, including the ones either side of a denied one.
+//
+// `verdict` is `ask`, `deny`, `bypassed` (hot, with the prompts switched off by
+// choice) or `none` (Keel had nothing to say and the host decided).
 function audit(dir, record) {
   try {
     const keelDir = path.join(dir, ".keel");
@@ -525,7 +596,7 @@ function audit(dir, record) {
     const line = JSON.stringify({
       ts: new Date().toISOString(),
       permission_mode: RAW_MODE,
-      channel_closed: CHANNEL_CLOSED,
+      channel_closed: Boolean(CLOSED_BY),
       ...record,
     }) + "\n";
     fs.appendFileSync(path.join(keelDir, "audit.jsonl"), line);

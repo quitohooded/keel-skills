@@ -111,8 +111,9 @@ export default function Page() {
         The <code>PreToolUse</code> hook is the hard half: it inspects each tool
         call before it runs and stops a hot one for explicit approval — and{" "}
         <strong>denies</strong> it outright in a non-interactive run, since
-        nobody is there to approve. Every decision is appended to{" "}
-        <code>.keel/audit.jsonl</code>.
+        nobody is there to approve. It only ever asks or refuses: anything that
+        isn&apos;t hot goes through Claude Code&apos;s own permissions, as before.
+        Every decision is appended to <code>.keel/audit.jsonl</code>.
       </p>
 
       <H2 id="verify">4 · See it work</H2>

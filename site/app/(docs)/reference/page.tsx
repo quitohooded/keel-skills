@@ -197,17 +197,29 @@ export default function Page() {
       </p>
       <p>
         The hard backstop. Inspects every tool call <em>before</em> it runs and
-        returns allow / ask / deny against the spec&apos;s hot defaults plus your
-        policy&apos;s concrete paths, commands and MCP tools. <em>Ask</em> is the
-        request for a green light. In a non-interactive run
-        (<code>CI</code>, <code>KEEL_NONINTERACTIVE=1</code>) a hot action is{" "}
-        <strong>denied</strong> instead, because no human is there to approve it.
-        Every decision lands in <code>.keel/audit.jsonl</code>.
+        checks it against the spec&apos;s hot defaults plus your policy&apos;s
+        concrete paths, commands and MCP tools. A hot one gets <em>ask</em>, the
+        request for a green light. Where nobody could answer (<code>CI</code>,{" "}
+        <code>KEEL_NONINTERACTIVE=1</code>, or the <code>dontAsk</code> mode) it is{" "}
+        <strong>denied</strong> instead. Every decision lands in{" "}
+        <code>.keel/audit.jsonl</code>.
+      </p>
+      <p>
+        <strong>It never approves anything.</strong> Whatever isn&apos;t hot goes
+        through Claude Code&apos;s own permissions, as if Keel weren&apos;t there. A
+        standing allowance clears Keel&apos;s brake and not Claude Code&apos;s
+        prompt: to stop being asked about a command at all, allow it in Claude
+        Code&apos;s permissions too. With the prompts switched off
+        (<code>bypassPermissions</code>) the hook stands aside and logs what it would
+        have stopped, so in that mode the skills are the only brake you have.
       </p>
       <p>
         Shell commands are matched <strong>per segment</strong>: a standing
         allowance clears only the command it matches, never what that command is
         chained to, so <code>npm run build &amp;&amp; git push</code> stays hot.
+        Deletes and git commands are recognised however they are written —{" "}
+        <code>rm -fr</code>, <code>sudo rm -r</code>,{" "}
+        <code>Remove-Item -Recurse</code> — in Bash and in PowerShell.
       </p>
       <Callout type="warn">
         <strong>A backstop, not a sandbox.</strong> It catches accidents, drift

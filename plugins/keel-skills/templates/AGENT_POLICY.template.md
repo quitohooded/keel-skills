@@ -139,5 +139,9 @@ standing_allow_mcp:
 > git push` stays hot. A pattern must therefore not contain a shell operator —
 > it would never match anything.
 >
+> **A standing allowance clears Keel's brake, not Claude Code's own prompt.** The
+> hook never approves anything. To stop being asked about a command at all, allow
+> it in Claude Code's permissions too (`/permissions`).
+>
 > **Placeholders match nothing.** Leaving `<e.g. src/**>` in the block is the
 > most common way a policy looks configured while enforcing nothing.

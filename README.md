@@ -52,7 +52,7 @@ you run. Hooks run automatically, and one of them can stop a tool call outright.
 | **`/keel-skills:onboard`** command *(0.6)* | **Start here.** The initiation program: it looks at what's actually in your directory — repo or not, one project or several, existing agent docs, or nothing at all — tells you what it found *and what it couldn't tell*, then builds only the level you pick. |
 | **`policy-init`** · **`session-start`** · **`session-close`** · **`hygiene`** · **`harvest`** commands | Scaffold the policy · open a session on state and checks · reconcile state and hand off · a read-only weekly sweep · review what repeated and draft the tools worth building. |
 | **`SessionStart` hook** | If your project has an `AGENT_POLICY.md`, it's injected into context at the start of every session — so the policy no longer depends on the agent *remembering* to read it. If there's no policy, a two-line nudge instead. |
-| **`PreToolUse` hook** *(0.4)* | The hard backstop. Inspects every tool call *before* it runs and stops a hot one (`git push`, deploy, `rm -rf`, writes to your hot paths, outward MCP calls) for explicit approval — even if the agent didn't stop itself. Logs every decision to `.keel/audit.jsonl`. |
+| **`PreToolUse` hook** *(0.4)* | The hard backstop. Inspects every tool call *before* it runs and stops a hot one (`git push`, deploy, `rm -rf`, writes to your hot paths, outward MCP calls) for explicit approval — even if the agent didn't stop itself. It never approves anything: whatever isn't hot goes through Claude Code's own permissions, as if Keel weren't there. Logs every decision to `.keel/audit.jsonl`. |
 
 Plus runnable templates: a dependency-free [checks script](plugins/keel-skills/templates/checks/README.md)
 with its test bank, a state/history pair, an improvement backlog, and an
@@ -86,6 +86,12 @@ Keel works in two layers, and you want both:
   (plus the SPEC §4 defaults), turns a hot action into an explicit approval
   prompt, and in a non-interactive run (CI) **denies** it outright since no human
   is there to approve. Every decision lands in `.keel/audit.jsonl`.
+
+It only ever asks or refuses. A standing allowance in your policy clears Keel's
+brake, not Claude Code's own prompt: to stop being asked about a command at all,
+allow it in Claude Code's permissions too. And if you run with the prompts
+switched off (`bypassPermissions`), the hook stands aside and logs what it would
+have stopped, so in that mode the skills are the only brake you have.
 
 > **It is a backstop, not a sandbox.** Enforcement catches accidents, drift, and
 > hallucinated actions — a huge lift in assurance — but a determined or

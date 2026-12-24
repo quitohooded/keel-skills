@@ -26,11 +26,13 @@ Disciplined operations for Claude agents. Five skills + six commands + two hooks
   context each session, so the policy doesn't depend on the agent reading it;
   nudges toward `onboard` when there is no policy.
 - `hooks/enforce-policy.cjs` (`PreToolUse`) — deterministic backstop: inspects
-  each tool call before it runs and returns allow / ask / deny against your
-  policy's hot paths and commands (plus SPEC §4 defaults). `ask` is the green-light prompt;
-  in non-interactive runs a hot action is denied. Decisions log to
-  `.keel/audit.jsonl`. It is a backstop, **not** a security boundary — see the
-  root `README.md`.
+  each tool call before it runs and checks it against your policy's hot paths and
+  commands (plus SPEC §4 defaults). A hot one gets `ask`, the green-light prompt,
+  or `deny` where nobody could answer (a non-interactive run, `dontAsk`). About
+  anything else it says nothing, so Claude Code's own permissions decide: it never
+  approves. Under `bypassPermissions` it stands aside. Decisions log to
+  `.keel/audit.jsonl` as `ask`, `deny`, `bypassed` or `none`. It is a backstop,
+  **not** a security boundary — see the root `README.md`.
 
 ## Configuration
 
